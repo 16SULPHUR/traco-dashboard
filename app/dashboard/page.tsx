@@ -1,13 +1,12 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useMemo } from "react";
 import { useAuth } from "@/lib/hooks/use-auth";
 import * as api from "@/lib/api";
 import Link from "next/link";
 import {
   Eye,
   Users,
-  TrendingUp,
   Activity,
   Globe,
   MonitorSmartphone,
@@ -19,6 +18,14 @@ import {
   X,
   Download,
   Search,
+  RefreshCw,
+  MapPin,
+  Compass,
+  Cpu,
+  ArrowUpRight,
+  ArrowDownRight,
+  ShieldCheck,
+  Layers,
 } from "lucide-react";
 import {
   AreaChart,
@@ -41,19 +48,23 @@ function StatCard({
   label,
   value,
   color,
+  delta,
+  live = false,
   delay = 0,
 }: {
   icon: React.ElementType;
   label: string;
   value: string | number;
   color: string;
+  delta?: number | null;
+  live?: boolean;
   delay?: number;
 }) {
   return (
     <div className="card p-3.5 md:p-5 animate-fade-in" style={{ animationDelay: `${delay}ms` }}>
       <div className="flex items-center gap-2 md:gap-3 mb-2 md:mb-3">
         <div
-          className="w-8 h-8 md:w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0"
+          className="w-8 h-8 md:w-9 md:h-9 rounded-xl flex items-center justify-center flex-shrink-0"
           style={{ background: `${color}20`, color }}
         >
           <Icon className="w-4 md:w-4.5 h-4 md:h-4.5" />
@@ -61,12 +72,68 @@ function StatCard({
         <span className="text-[10px] md:text-xs font-medium truncate" style={{ color: "var(--text-muted)" }}>
           {label}
         </span>
+        {live && (
+          <span className="ml-auto relative flex w-2 h-2">
+            <span className="absolute inline-flex h-full w-full rounded-full opacity-75 animate-ping" style={{ background: "var(--live)" }} />
+            <span className="relative inline-flex w-2 h-2 rounded-full" style={{ background: "var(--live)" }} />
+          </span>
+        )}
       </div>
-      <p className="text-xl md:text-3xl font-bold tracking-tight" style={{ color: "var(--text-primary)" }}>
-        {typeof value === "number" ? value.toLocaleString() : value}
-      </p>
+      <div className="flex items-end justify-between gap-2">
+        <p className="text-xl md:text-3xl font-bold tracking-tight tabular-nums" style={{ color: "var(--text-primary)" }}>
+          {typeof value === "number" ? value.toLocaleString() : value}
+        </p>
+        {delta != null && Number.isFinite(delta) && <DeltaBadge delta={delta} />}
+      </div>
     </div>
   );
+}
+
+function DeltaBadge({ delta }: { delta: number }) {
+  const up = delta >= 0;
+  const Icon = up ? ArrowUpRight : ArrowDownRight;
+  return (
+    <span
+      className="flex items-center gap-0.5 text-[10px] md:text-xs font-semibold px-1.5 py-0.5 rounded-md mb-1"
+      style={{
+        background: up ? "var(--success-muted)" : "var(--danger-muted)",
+        color: up ? "var(--success)" : "var(--danger)",
+      }}
+      title="Compared with the previous period"
+    >
+      <Icon className="w-3 h-3" />
+      {Math.abs(delta).toFixed(0)}%
+    </span>
+  );
+}
+
+function pctChange(current: number, previous: number): number | null {
+  if (!previous) return current ? null : 0;
+  return ((current - previous) / previous) * 100;
+}
+
+const regionNames =
+  typeof Intl !== "undefined" && "DisplayNames" in Intl
+    ? new Intl.DisplayNames(["en"], { type: "region" })
+    : null;
+
+function countryFlag(code: string) {
+  if (!/^[A-Z]{2}$/.test(code)) return "🌐";
+  return String.fromCodePoint(...[...code].map((c) => 0x1f1a5 + c.charCodeAt(0)));
+}
+
+function countryName(code: string) {
+  const cc = (code || "").toUpperCase();
+  if (!cc || cc === "UNKNOWN" || cc === "XX" || cc === "T1") return "Unknown";
+  try {
+    return regionNames?.of(cc) ?? cc;
+  } catch {
+    return cc;
+  }
+}
+
+function countryLabel(code: string) {
+  return `${countryFlag((code || "").toUpperCase())} ${countryName(code)}`;
 }
 
 function RankList({
@@ -77,6 +144,9 @@ function RankList({
   valueKey,
   delay = 0,
   renderIcon,
+  formatLabel,
+  onItemClick,
+  emptyText = "No data yet",
 }: {
   title: string;
   icon: React.ElementType;
@@ -85,51 +155,86 @@ function RankList({
   labelKey: string;
   valueKey: string;
   delay?: number;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   renderIcon?: (item: any) => React.ReactNode;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  formatLabel?: (item: any) => string;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  onItemClick?: (item: any) => void;
+  emptyText?: string;
 }) {
+  const [expanded, setExpanded] = useState(false);
   const maxVal = Math.max(...items.map((i) => Number(i[valueKey]) || 0), 1);
+  const total = items.reduce((sum, i) => sum + (Number(i[valueKey]) || 0), 0);
+  const visible = expanded ? items : items.slice(0, 5);
 
   return (
-    <div className="card p-5 animate-fade-in" style={{ animationDelay: `${delay}ms` }}>
+    <div className="card p-5 animate-fade-in flex flex-col" style={{ animationDelay: `${delay}ms` }}>
       <div className="flex items-center gap-2 mb-4">
         <Icon className="w-4 h-4" style={{ color: "var(--accent)" }} />
         <h3 className="text-sm font-semibold" style={{ color: "var(--text-primary)" }}>
           {title}
         </h3>
+        {items.length > 0 && (
+          <span className="ml-auto text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
+            Views
+          </span>
+        )}
       </div>
       {items.length === 0 ? (
         <p className="text-sm py-6 text-center" style={{ color: "var(--text-muted)" }}>
-          No data yet
+          {emptyText}
         </p>
       ) : (
         <div className="space-y-3">
-          {items.slice(0, 5).map((item, i) => (
-            <div key={i}>
-              <div className="flex justify-between mb-1 items-center gap-2">
-                <span
-                  className="text-sm truncate max-w-[70%] flex items-center gap-2"
-                  style={{ color: "var(--text-secondary)" }}
-                >
-                  {renderIcon ? renderIcon(item) : null}
-                  <span className="truncate">{String(item[labelKey]) || "—"}</span>
-                </span>
-                <span className="text-sm font-medium flex-shrink-0" style={{ color: "var(--text-primary)" }}>
-                  {Number(item[valueKey]).toLocaleString()}
-                </span>
+          {visible.map((item, i) => {
+            const val = Number(item[valueKey]) || 0;
+            const label = formatLabel ? formatLabel(item) : String(item[labelKey] || "—");
+            return (
+              <div
+                key={i}
+                className={onItemClick ? "cursor-pointer group" : undefined}
+                onClick={onItemClick ? () => onItemClick(item) : undefined}
+                title={label}
+              >
+                <div className="flex justify-between mb-1 items-center gap-2">
+                  <span
+                    className="text-sm truncate max-w-[70%] flex items-center gap-2 group-hover:text-[var(--text-primary)] transition-colors"
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    {renderIcon ? renderIcon(item) : null}
+                    <span className="truncate">{label}</span>
+                  </span>
+                  <span className="text-sm font-medium flex-shrink-0 tabular-nums" style={{ color: "var(--text-primary)" }}>
+                    {val.toLocaleString()}
+                    <span className="ml-2 text-xs font-normal" style={{ color: "var(--text-muted)" }}>
+                      {total ? Math.round((val / total) * 100) : 0}%
+                    </span>
+                  </span>
+                </div>
+                <div className="h-1.5 rounded-full" style={{ background: "var(--bg-surface)" }}>
+                  <div
+                    className="h-full rounded-full transition-all duration-500"
+                    style={{
+                      width: `${(val / maxVal) * 100}%`,
+                      background: "var(--accent)",
+                      opacity: Math.max(0.35, 1 - i * 0.12),
+                    }}
+                  />
+                </div>
               </div>
-              <div className="h-1.5 rounded-full" style={{ background: "var(--bg-surface)" }}>
-                <div
-                  className="h-full rounded-full transition-all duration-500"
-                  style={{
-                    width: `${(Number(item[valueKey]) / maxVal) * 100}%`,
-                    background: "var(--accent)",
-                    opacity: 1 - i * 0.15,
-                  }}
-                />
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
+      )}
+      {items.length > 5 && (
+        <button
+          onClick={() => setExpanded(!expanded)}
+          className="mt-4 text-xs font-semibold self-start cursor-pointer hover:underline"
+          style={{ color: "var(--accent)" }}
+        >
+          {expanded ? "Show less" : `Show all ${items.length}`}
+        </button>
       )}
     </div>
   );
@@ -152,48 +257,6 @@ function ChartTooltip({ active, payload, label }: {
     </div>
   );
 }
-
-const COUNTRY_MAP: Record<string, string> = {
-  IN: "🇮🇳 India",
-  US: "🇺🇸 United States",
-  TW: "🇹🇼 Taiwan",
-  GB: "🇬🇧 United Kingdom",
-  DE: "🇩🇪 Germany",
-  FR: "🇫🇷 France",
-  JP: "🇯🇵 Japan",
-  CA: "🇨🇦 Canada",
-  AU: "🇦🇺 Australia",
-  BR: "🇧🇷 Brazil",
-  ES: "🇪🇸 Spain",
-  IT: "🇮🇹 Italy",
-  NL: "🇳🇱 Netherlands",
-  SG: "🇸🇬 Singapore",
-  CN: "🇨🇳 China",
-  RU: "🇷🇺 Russia",
-  KR: "🇰🇷 South Korea",
-  UA: "🇺🇦 Ukraine",
-  PL: "🇵🇱 Poland",
-  TR: "🇹🇷 Turkey",
-  VN: "🇻🇳 Vietnam",
-  MX: "🇲🇽 Mexico",
-  ID: "🇮🇩 Indonesia",
-  SE: "🇸🇪 Sweden",
-  NO: "🇳🇴 Norway",
-  FI: "🇫🇮 Finland",
-  DK: "🇩🇰 Denmark",
-  CH: "🇨🇭 Switzerland",
-  BE: "🇧🇪 Belgium",
-  AT: "🇦🇹 Austria",
-  IE: "🇮🇪 Ireland",
-  NZ: "🇳🇿 New Zealand",
-  ZA: "🇿🇦 South Africa",
-  AE: "🇦🇪 United Arab Emirates",
-  SA: "🇸🇦 Saudi Arabia",
-  IL: "🇮🇱 Israel",
-  MY: "🇲🇾 Malaysia",
-  TH: "🇹🇭 Thailand",
-  PH: "🇵🇭 Philippines",
-};
 
 function ReferrerLogo({ referrer }: { referrer: string }) {
   const refLower = referrer.toLowerCase();
@@ -268,11 +331,9 @@ function CountryBarChart({
   countries: api.CountryData[];
   delay?: number;
 }) {
-  const data = countries.slice(0, 5).map(c => {
-    const code = c.country.toUpperCase();
-    const mapped = COUNTRY_MAP[code];
+  const data = countries.slice(0, 8).map(c => {
     return {
-      name: mapped || code || "Unknown",
+      name: countryLabel(c.country),
       views: c.views,
     };
   });
@@ -290,7 +351,7 @@ function CountryBarChart({
           No data yet
         </p>
       ) : (
-        <ResponsiveContainer width="100%" height={200}>
+        <ResponsiveContainer width="100%" height={Math.max(160, data.length * 32)}>
           <BarChart
             data={data}
             layout="vertical"
@@ -304,7 +365,7 @@ function CountryBarChart({
               fontSize={11}
               tickLine={false}
               axisLine={false}
-              width={90}
+              width={130}
             />
             <Tooltip
               cursor={{ fill: "rgba(255, 255, 255, 0.05)" }}
@@ -451,6 +512,57 @@ function formatLogDate(dateString: string) {
   };
 }
 
+type Range = "1d" | "7d" | "30d" | "90d";
+const RANGES: { key: Range; label: string; days: number }[] = [
+  { key: "1d", label: "Today", days: 1 },
+  { key: "7d", label: "7D", days: 7 },
+  { key: "30d", label: "30D", days: 30 },
+  { key: "90d", label: "90D", days: 90 },
+];
+
+function isoDay(d: Date) {
+  return d.toISOString().slice(0, 10);
+}
+
+function rangeDates(range: Range) {
+  const days = RANGES.find((r) => r.key === range)!.days;
+  const day = 86_400_000;
+  const now = Date.now();
+  return {
+    days,
+    from: isoDay(new Date(now - (days - 1) * day)),
+    to: isoDay(new Date(now)),
+    prevFrom: isoDay(new Date(now - (2 * days - 1) * day)),
+    prevTo: isoDay(new Date(now - days * day)),
+  };
+}
+
+function fillDays(points: api.TimeseriesPoint[], from: string, days: number) {
+  const byDate = new Map(points.map((p) => [p.date.slice(0, 10), p]));
+  const start = new Date(`${from}T00:00:00Z`).getTime();
+  return Array.from({ length: days }, (_, i) => {
+    const date = isoDay(new Date(start + i * 86_400_000));
+    return byDate.get(date) ?? { date, views: 0, visitors: 0 };
+  });
+}
+
+function timeAgo(date: Date | null, now: number) {
+  if (!date) return "";
+  const s = Math.max(0, Math.round((now - date.getTime()) / 1000));
+  if (s < 10) return "just now";
+  if (s < 60) return `${s}s ago`;
+  return `${Math.round(s / 60)}m ago`;
+}
+
+function readStoredRange(): Range {
+  if (typeof window === "undefined") return "7d";
+  try {
+    const v = localStorage.getItem("traco:range");
+    if (v && RANGES.some((r) => r.key === v)) return v as Range;
+  } catch {}
+  return "7d";
+}
+
 export default function DashboardPage() {
   const { getToken } = useAuth();
   const [sites, setSites] = useState<api.Site[]>([]);
@@ -461,20 +573,27 @@ export default function DashboardPage() {
   const [referrers, setReferrers] = useState<api.ReferrerData[]>([]);
   const [countries, setCountries] = useState<api.CountryData[]>([]);
   const [devices, setDevices] = useState<api.DeviceEntry[]>([]);
+  const [cities, setCities] = useState<api.CityData[]>([]);
+  const [browsers, setBrowsers] = useState<api.DeviceEntry[]>([]);
+  const [operatingSystems, setOperatingSystems] = useState<api.DeviceEntry[]>([]);
+  const [prevOverview, setPrevOverview] = useState<api.OverviewData | null>(null);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
   const [live, setLive] = useState<api.LiveData | null>(null);
   const [insight, setInsight] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [insightLoading, setInsightLoading] = useState(false);
   const [error, setError] = useState<string>("");
 
-  // Timeframe and slice logic
-  const [timeframe, setTimeframe] = useState<"7d" | "14d" | "30d" | "all">("30d");
+  const [range, setRange] = useState<Range>(readStoredRange);
+  const dates = useMemo(() => rangeDates(range), [range]);
+  const chartData = useMemo(() => fillDays(timeseries, dates.from, dates.days), [timeseries, dates]);
 
-  const filteredTimeseries = 
-    timeframe === "7d" ? timeseries.slice(-7) :
-    timeframe === "14d" ? timeseries.slice(-14) :
-    timeframe === "30d" ? timeseries.slice(-30) :
-    timeseries;
+  const changeRange = (r: Range) => {
+    setRange(r);
+    try { localStorage.setItem("traco:range", r); } catch {}
+  };
 
   // Visitor Logs States
   const [showLogs, setShowLogs] = useState(false);
@@ -483,6 +602,7 @@ export default function DashboardPage() {
   const [logsPage, setLogsPage] = useState(1);
   const [logsLimit] = useState(10);
   const [logsSearch, setLogsSearch] = useState("");
+  const [logsSearchInput, setLogsSearchInput] = useState("");
   const [logsCountry, setLogsCountry] = useState("");
   const [logsDevice, setLogsDevice] = useState("");
   const [logsPath, setLogsPath] = useState("");
@@ -510,35 +630,44 @@ export default function DashboardPage() {
     }
   }, [getToken, activeSiteId]);
 
-  const loadDashboard = useCallback(async () => {
+  const loadDashboard = useCallback(async (silent = false) => {
     if (!activeSiteId) return;
-    setLoading(true);
+    if (silent) setRefreshing(true);
+    else setLoading(true);
     setError("");
     try {
       const token = await getToken();
-      const [ov, ts, pg, ref, geo, dev, lv] = await Promise.all([
-        api.getOverview(token, activeSiteId),
-        api.getTimeseries(token, activeSiteId),
-        api.getTopPages(token, activeSiteId),
-        api.getTopReferrers(token, activeSiteId),
-        api.getGeo(token, activeSiteId),
-        api.getDevices(token, activeSiteId),
+      const { from, to, prevFrom, prevTo } = dates;
+      const [ov, prev, ts, pg, ref, geo, dev, lv] = await Promise.all([
+        api.getOverview(token, activeSiteId, from, to),
+        api.getOverview(token, activeSiteId, prevFrom, prevTo).catch(() => null),
+        api.getTimeseries(token, activeSiteId, from, to),
+        api.getTopPages(token, activeSiteId, from, to),
+        api.getTopReferrers(token, activeSiteId, from, to),
+        api.getGeo(token, activeSiteId, from, to),
+        api.getDevices(token, activeSiteId, from, to),
         api.getLive(token, activeSiteId),
       ]);
       setOverview(ov.overview);
+      setPrevOverview(prev?.overview ?? null);
       setTimeseries(ts.timeseries);
       setPages(pg.pages);
       setReferrers(ref.referrers);
       setCountries(geo.countries);
+      setCities(geo.cities);
       setDevices(dev.devices);
+      setBrowsers(dev.browsers);
+      setOperatingSystems(dev.operatingSystems);
       setLive(lv.live);
+      setLastUpdated(new Date());
     } catch (e) {
       console.error("Dashboard load failed:", e);
       setError("Failed to load dashboard data. Please try again later.");
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
-  }, [activeSiteId, getToken]);
+  }, [activeSiteId, getToken, dates]);
 
   const loadInsight = useCallback(async () => {
     if (!activeSiteId) return;
@@ -630,6 +759,37 @@ export default function DashboardPage() {
 
   useEffect(() => { loadSites(); }, [loadSites]);
   useEffect(() => { loadDashboard(); }, [loadDashboard]);
+
+  useEffect(() => {
+    const t = setTimeout(() => setLogsSearch(logsSearchInput.trim()), 300);
+    return () => clearTimeout(t);
+  }, [logsSearchInput]);
+
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 15_000);
+    return () => clearInterval(t);
+  }, []);
+
+  useEffect(() => {
+    if (!selectedLog) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setSelectedLog(null); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectedLog]);
+
+  const activeSite = sites.find((s) => s.id === activeSiteId);
+  const totalViews = overview?.totalViews ?? 0;
+  const uniqueVisitors = overview?.uniqueVisitors ?? 0;
+  const viewsPerVisitor = uniqueVisitors ? totalViews / uniqueVisitors : 0;
+  const prevViewsPerVisitor = prevOverview?.uniqueVisitors ? prevOverview.totalViews / prevOverview.uniqueVisitors : 0;
+  const peakDay = chartData.reduce<api.TimeseriesPoint | null>((best, p) => (!best || p.views > best.views ? p : best), null);
+  const rangeLabel = range === "1d" ? "Today" : `Last ${dates.days} days`;
+  const filterLogsBy = (patch: { country?: string; path?: string }) => {
+    if (patch.country !== undefined) setLogsCountry(patch.country);
+    if (patch.path !== undefined) setLogsPath(patch.path);
+    setShowLogs(true);
+    requestAnimationFrame(() => document.getElementById("visitor-logs")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  };
   
   useEffect(() => {
     loadLogs();
@@ -682,16 +842,83 @@ export default function DashboardPage() {
   return (
     <div className="space-y-6 pb-24 md:pb-6">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold">Dashboard</h1>
-          <p className="text-sm" style={{ color: "var(--text-muted)" }}>
-            Your analytics at a glance
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div className="min-w-0">
+          <div className="flex items-center gap-3">
+            <h1 className="text-2xl font-bold">Dashboard</h1>
+            {sites.length > 1 ? (
+              <select
+                value={activeSiteId}
+                onChange={(e) => setActiveSiteId(e.target.value)}
+                className="h-9 px-3 rounded-xl text-sm font-medium outline-none cursor-pointer max-w-[220px]"
+                style={{
+                  background: "var(--bg-card)",
+                  border: "1px solid var(--border-subtle)",
+                  color: "var(--text-primary)",
+                }}
+                aria-label="Select site"
+              >
+                {sites.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            ) : activeSite ? (
+              <span className="text-sm font-medium px-2.5 py-1 rounded-lg" style={{ background: "var(--bg-card)", border: "1px solid var(--border-subtle)", color: "var(--text-secondary)" }}>
+                {activeSite.name}
+              </span>
+            ) : null}
+          </div>
+          <p className="text-sm mt-1 flex flex-wrap items-center gap-x-3 gap-y-1" style={{ color: "var(--text-muted)" }}>
+            {activeSite && (
+              <a
+                href={`https://${activeSite.domain}`}
+                target="_blank"
+                rel="noreferrer"
+                className="hover:underline inline-flex items-center gap-1"
+              >
+                {activeSite.domain}
+                <ArrowUpRight className="w-3 h-3" />
+              </a>
+            )}
+            <span className="inline-flex items-center gap-1" title="Known bots, headless browsers and cloud/datacenter traffic are not counted">
+              <ShieldCheck className="w-3.5 h-3.5" style={{ color: "var(--success)" }} />
+              Bot traffic filtered
+            </span>
           </p>
         </div>
 
-        <div className="flex items-center gap-3 self-end sm:self-auto">
-          {/* Logs toggle button */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)]" role="tablist" aria-label="Date range">
+            {RANGES.map((r) => (
+              <button
+                key={r.key}
+                role="tab"
+                aria-selected={range === r.key}
+                onClick={() => changeRange(r.key)}
+                className="text-xs font-semibold px-3 h-8 rounded-lg transition-all cursor-pointer"
+                style={{
+                  background: range === r.key ? "var(--accent)" : "transparent",
+                  color: range === r.key ? "#fff" : "var(--text-secondary)",
+                }}
+              >
+                {r.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            onClick={() => loadDashboard(true)}
+            disabled={refreshing || loading}
+            className="flex items-center gap-2 h-10 px-3 rounded-xl text-xs font-medium transition-all cursor-pointer disabled:opacity-60"
+            style={{ background: "var(--bg-card)", border: "1px solid var(--border-subtle)", color: "var(--text-secondary)" }}
+            title="Refresh"
+          >
+            <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} />
+            <span className="hidden sm:inline">{lastUpdated ? `Updated ${timeAgo(lastUpdated, now)}` : "Refresh"}</span>
+          </button>
+
           <button
             onClick={() => setShowLogs(!showLogs)}
             className="flex items-center gap-2 h-10 px-4 rounded-xl text-sm font-semibold transition-all cursor-pointer"
@@ -702,28 +929,8 @@ export default function DashboardPage() {
             }}
           >
             <Activity className="w-4 h-4" />
-            {showLogs ? "Hide Visitor Logs" : "View Visitor Logs"}
+            {showLogs ? "Hide Visitor Logs" : "Visitor Logs"}
           </button>
-
-          {/* Site picker */}
-          {sites.length > 1 && (
-          <select
-            value={activeSiteId}
-            onChange={(e) => setActiveSiteId(e.target.value)}
-            className="h-10 px-4 rounded-xl text-sm font-medium outline-none cursor-pointer"
-            style={{
-              background: "var(--bg-card)",
-              border: "1px solid var(--border-subtle)",
-              color: "var(--text-primary)",
-            }}
-          >
-            {sites.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name} — {s.domain}
-              </option>
-            ))}
-          </select>
-        )}
         </div>
       </div>
 
@@ -745,44 +952,42 @@ export default function DashboardPage() {
           {/* Stats row */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
             <StatCard
-              icon={Eye}
-              label="Total Views"
-              value={overview?.totalViews ?? 0}
-              color="#6366f1"
+              icon={Users}
+              label="Unique Visitors"
+              value={uniqueVisitors}
+              delta={prevOverview ? pctChange(uniqueVisitors, prevOverview.uniqueVisitors) : null}
+              color="#22c55e"
               delay={0}
             />
             <StatCard
-              icon={Users}
-              label="Unique Visitors"
-              value={overview?.uniqueVisitors ?? 0}
-              color="#22c55e"
+              icon={Eye}
+              label="Total Views"
+              value={totalViews}
+              delta={prevOverview ? pctChange(totalViews, prevOverview.totalViews) : null}
+              color="#6366f1"
               delay={50}
             />
             <StatCard
-              icon={Activity}
-              label="Live Now"
-              value={live?.activeVisitors ?? 0}
-              color="#10b981"
+              icon={Layers}
+              label="Views per Visitor"
+              value={viewsPerVisitor ? viewsPerVisitor.toFixed(2) : "0"}
+              delta={prevOverview ? pctChange(viewsPerVisitor, prevViewsPerVisitor) : null}
+              color="#f59e0b"
               delay={100}
             />
             <StatCard
-              icon={TrendingUp}
-              label="Avg Views/Day"
-              value={
-                timeseries.length > 0
-                  ? Math.round(
-                      timeseries.reduce((s, p) => s + p.views, 0) / timeseries.length,
-                    )
-                  : 0
-              }
-              color="#f59e0b"
+              icon={Activity}
+              label={`Live Now · ${live?.windowMinutes ?? 5} min`}
+              value={live?.activeVisitors ?? 0}
+              live={(live?.activeVisitors ?? 0) > 0}
+              color="#10b981"
               delay={150}
             />
           </div>
 
           {/* Visitor Log Records */}
           {showLogs && (
-            <div className="card p-4 md:p-5 animate-fade-in space-y-4">
+            <div id="visitor-logs" className="card p-4 md:p-5 animate-fade-in space-y-4 scroll-mt-20">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <Activity className="w-5 h-5" style={{ color: "var(--accent)" }} />
@@ -810,8 +1015,8 @@ export default function DashboardPage() {
                   <input
                     type="text"
                     placeholder="Search city, country, page, referrer..."
-                    value={logsSearch}
-                    onChange={(e) => setLogsSearch(e.target.value)}
+                    value={logsSearchInput}
+                    onChange={(e) => setLogsSearchInput(e.target.value)}
                     className="w-full h-10 pl-9 pr-4 rounded-xl text-xs font-medium outline-none transition-all"
                     style={{
                       background: "var(--bg-secondary)",
@@ -835,7 +1040,7 @@ export default function DashboardPage() {
                   <option value="">All Countries</option>
                   {countries.map((c) => (
                     <option key={c.country} value={c.country}>
-                      {c.country.toUpperCase()}
+                      {countryLabel(c.country)}
                     </option>
                   ))}
                 </select>
@@ -888,7 +1093,7 @@ export default function DashboardPage() {
                   }}
                 >
                   <Download className="w-3.5 h-3.5" />
-                  Export CSV
+                  Export page
                 </button>
               </div>
 
@@ -945,7 +1150,8 @@ export default function DashboardPage() {
                               <span className="hidden lg:inline text-[var(--text-muted)] ml-1">{dateFormatted.tzAbbr}</span>
                             </td>
                             <td className="p-3 font-semibold text-[var(--text-primary)]">
-                              {log.city !== "Unknown" ? `${log.city}, ` : ""}{log.country}
+                              <span className="mr-1.5">{countryFlag((log.country || "").toUpperCase())}</span>
+                              {log.city && log.city !== "Unknown" ? `${log.city}, ` : ""}{log.country}
                             </td>
                             <td className="p-3">
                               <span className="px-2 py-0.5 rounded font-mono text-[10px]" style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)" }}>
@@ -1032,24 +1238,14 @@ export default function DashboardPage() {
           <div className="card p-4 md:p-5 animate-fade-in" style={{ animationDelay: "200ms" }}>
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
               <h3 className="text-sm font-semibold" style={{ color: "var(--text-primary)" }}>
-                Traffic — {timeframe === "all" ? "All Time" : `Last ${timeframe.slice(0, -1)} Days`}
+                Traffic — {rangeLabel}
               </h3>
-              
-              {/* Timeframe pill selector */}
-              <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] w-fit">
-                {(["7d", "14d", "30d", "all"] as const).map((t) => (
-                  <button
-                    key={t}
-                    onClick={() => setTimeframe(t)}
-                    className="text-[10px] md:text-xs font-semibold px-2 md:px-2.5 py-1 rounded-md transition-all cursor-pointer"
-                    style={{
-                      background: timeframe === t ? "var(--accent)" : "transparent",
-                      color: timeframe === t ? "#fff" : "var(--text-secondary)",
-                    }}
-                  >
-                    {t.toUpperCase()}
-                  </button>
-                ))}
+              <div className="flex items-center gap-4 text-xs" style={{ color: "var(--text-muted)" }}>
+                <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full" style={{ background: "#6366f1" }} />Views</span>
+                <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full" style={{ background: "#22c55e" }} />Visitors</span>
+                {peakDay && peakDay.views > 0 && range !== "1d" && (
+                  <span className="hidden sm:inline">Peak {peakDay.date.slice(5)} · {peakDay.views.toLocaleString()} views</span>
+                )}
               </div>
             </div>
 
@@ -1059,7 +1255,7 @@ export default function DashboardPage() {
               </p>
             ) : (
               <ResponsiveContainer width="100%" height={280}>
-                <AreaChart data={filteredTimeseries} margin={{ top: 4, right: 4, left: -20, bottom: 0 }}>
+                <AreaChart data={chartData} margin={{ top: 4, right: 4, left: -20, bottom: 0 }}>
                   <defs>
                     <linearGradient id="viewsGrad" x1="0" y1="0" x2="0" y2="1">
                       <stop offset="0%" stopColor="#6366f1" stopOpacity={0.3} />
@@ -1077,7 +1273,7 @@ export default function DashboardPage() {
                     stroke="var(--text-muted)"
                     fontSize={12}
                   />
-                  <YAxis stroke="var(--text-muted)" fontSize={12} />
+                  <YAxis stroke="var(--text-muted)" fontSize={12} allowDecimals={false} />
                   <Tooltip content={<ChartTooltip />} />
                   <Area
                     type="monotone"
@@ -1095,15 +1291,17 @@ export default function DashboardPage() {
                     strokeWidth={2}
                     fill="url(#visitorsGrad)"
                   />
-                  <Brush
-                    dataKey="date"
-                    height={20}
-                    stroke="var(--border-default)"
-                    fill="var(--bg-secondary)"
-                    tickFormatter={(d: string) => d ? d.slice(5) : ""}
-                    travellerWidth={6}
-                    className="recharts-brush"
-                  />
+                  {dates.days > 30 && (
+                    <Brush
+                      dataKey="date"
+                      height={20}
+                      stroke="var(--border-default)"
+                      fill="var(--bg-secondary)"
+                      tickFormatter={(d: string) => d ? d.slice(5) : ""}
+                      travellerWidth={6}
+                      className="recharts-brush"
+                    />
+                  )}
                 </AreaChart>
               </ResponsiveContainer>
             )}
@@ -1118,6 +1316,7 @@ export default function DashboardPage() {
               labelKey="path"
               valueKey="views"
               delay={300}
+              onItemClick={(item) => filterLogsBy({ path: item.path })}
               renderIcon={() => <FileText className="w-3.5 h-3.5 text-indigo-400 flex-shrink-0" />}
             />
             <RankList
@@ -1133,9 +1332,40 @@ export default function DashboardPage() {
               countries={countries}
               delay={400}
             />
+            <RankList
+              title="Top Cities"
+              icon={MapPin}
+              items={cities.filter((c) => c.city && c.city !== "Unknown")}
+              labelKey="city"
+              valueKey="views"
+              delay={425}
+              formatLabel={(item) => `${item.city}, ${countryName(item.country)}`}
+              onItemClick={(item) => filterLogsBy({ country: item.country })}
+              renderIcon={(item) => <span className="flex-shrink-0">{countryFlag(String(item.country).toUpperCase())}</span>}
+              emptyText="No city data yet"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
             <DevicesDonut
               devices={devices}
               delay={450}
+            />
+            <RankList
+              title="Browsers"
+              icon={Compass}
+              items={browsers}
+              labelKey="name"
+              valueKey="views"
+              delay={475}
+            />
+            <RankList
+              title="Operating Systems"
+              icon={Cpu}
+              items={operatingSystems}
+              labelKey="name"
+              valueKey="views"
+              delay={500}
             />
           </div>
 
