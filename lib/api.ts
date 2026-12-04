@@ -202,7 +202,7 @@ export async function getInsights(token: string, siteId: string) {
 // ── Visitor Log Records ──
 
 export interface LogEntry {
-  id: number;
+  id: number | string;
   site_id: string;
   fingerprint: string;
   path: string;
@@ -363,6 +363,7 @@ export interface SiteSettings {
   uptimeEnabled: boolean;
   uptimeUrl: string | null;
   lastReportAt: string | null;
+  excludeOwner?: boolean;
 }
 
 export async function getSiteSettings(token: string, siteId: string) {
