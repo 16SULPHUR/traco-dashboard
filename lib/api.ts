@@ -3,7 +3,12 @@
  * All dashboard endpoints require a Supabase JWT in the Authorization header.
  */
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8787";
+export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8787";
+
+/** A token is either a user JWT or "share:<token>" for read-only public dashboards. */
+function authHeader(token: string) {
+  return token.startsWith("share:") ? `Share ${token.slice(6)}` : `Bearer ${token}`;
+}
 
 async function apiFetch<T = unknown>(
   path: string,
@@ -14,7 +19,7 @@ async function apiFetch<T = unknown>(
     ...options,
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
+      Authorization: authHeader(token),
       ...options?.headers,
     },
   });
@@ -253,4 +258,182 @@ export async function getLogs(
     `/api/dashboard/${siteId}/logs?${query}`,
     token,
   );
+}
+
+// ── Growth features ──
+
+function rangeParams(from?: string, to?: string, extra?: Record<string, string>) {
+  const p = new URLSearchParams(extra);
+  if (from) p.set("from", from);
+  if (to) p.set("to", to);
+  return p.toString();
+}
+
+export interface NamedCount {
+  name: string;
+  views: number;
+  visitors: number;
+}
+
+export async function getCampaigns(token: string, siteId: string, from?: string, to?: string) {
+  return apiFetch<{ success: boolean; sources: NamedCount[]; mediums: NamedCount[]; campaigns: NamedCount[] }>(
+    `/api/dashboard/${siteId}/campaigns?${rangeParams(from, to)}`,
+    token,
+  );
+}
+
+export interface EventEntry {
+  name: string;
+  count: number;
+  visitors: number;
+  value: number;
+}
+
+export interface EventProperty {
+  prop: string;
+  value: string;
+  count: number;
+}
+
+export async function getEvents(token: string, siteId: string, from?: string, to?: string, name?: string) {
+  return apiFetch<{ success: boolean; events: EventEntry[]; properties: EventProperty[] }>(
+    `/api/dashboard/${siteId}/events?${rangeParams(from, to, name ? { name } : undefined)}`,
+    token,
+  );
+}
+
+export interface Engagement {
+  bounceRate: number | null;
+  avgVisitSeconds: number | null;
+  avgPageSeconds: number | null;
+  pages: { path: string; avgSeconds: number; samples: number }[];
+}
+
+export async function getEngagement(token: string, siteId: string, from?: string, to?: string) {
+  return apiFetch<{ success: boolean; engagement: Engagement }>(
+    `/api/dashboard/${siteId}/engagement?${rangeParams(from, to)}`,
+    token,
+  );
+}
+
+export interface Realtime {
+  windowMinutes: number;
+  pages: { name: string; visitors: number }[];
+  countries: { name: string; visitors: number }[];
+  referrers: { name: string; visitors: number }[];
+  perMinute: { t: string; views: number }[];
+}
+
+export async function getRealtime(token: string, siteId: string) {
+  return apiFetch<{ success: boolean } & Realtime>(`/api/dashboard/${siteId}/realtime`, token);
+}
+
+export interface GoalStat {
+  id: number;
+  name: string;
+  kind: "event" | "path";
+  match: string;
+  conversions: number;
+  hits: number;
+  rate: number;
+}
+
+export async function getGoals(token: string, siteId: string, from?: string, to?: string) {
+  return apiFetch<{ success: boolean; totalVisitors: number; goals: GoalStat[] }>(
+    `/api/dashboard/${siteId}/goals?${rangeParams(from, to)}`,
+    token,
+  );
+}
+
+export async function createGoal(token: string, siteId: string, goal: { name: string; kind: "event" | "path"; match: string }) {
+  return apiFetch<{ success: boolean }>(`/api/sites/${siteId}/goals`, token, { method: "POST", body: JSON.stringify(goal) });
+}
+
+export async function deleteGoal(token: string, siteId: string, goalId: number) {
+  return apiFetch(`/api/sites/${siteId}/goals/${goalId}`, token, { method: "DELETE" });
+}
+
+export interface SiteSettings {
+  email: string | null;
+  effectiveEmail: string | null;
+  reportFrequency: "off" | "daily" | "weekly";
+  reportHourUtc: number;
+  spikeAlerts: boolean;
+  dropAlerts: boolean;
+  uptimeEnabled: boolean;
+  uptimeUrl: string | null;
+  lastReportAt: string | null;
+}
+
+export async function getSiteSettings(token: string, siteId: string) {
+  return apiFetch<{ success: boolean; settings: SiteSettings }>(`/api/sites/${siteId}/settings`, token);
+}
+
+export async function updateSiteSettings(token: string, siteId: string, patch: Partial<Omit<SiteSettings, "effectiveEmail" | "lastReportAt">>) {
+  return apiFetch<{ success: boolean; settings: SiteSettings }>(`/api/sites/${siteId}/settings`, token, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function sendTestReport(token: string, siteId: string) {
+  return apiFetch<{ success: boolean; sentTo: string }>(`/api/sites/${siteId}/settings/test-report`, token, { method: "POST" });
+}
+
+export interface Monitoring {
+  uptime: {
+    enabled: boolean;
+    status: "up" | "down" | "unknown";
+    since: string | null;
+    lastCheckedAt: string | null;
+    lastMs: number | null;
+    uptime7d: number | null;
+    avgMs7d: number | null;
+    checks: { checked_at: string; ok: number; status: number; ms: number }[];
+  };
+  alerts: { kind: string; message: string; created_at: string }[];
+}
+
+export async function getMonitoring(token: string, siteId: string) {
+  return apiFetch<{ success: boolean } & Monitoring>(`/api/sites/${siteId}/monitoring`, token);
+}
+
+export interface ShareLink {
+  token: string;
+  created_at: string;
+}
+
+export async function listShares(token: string, siteId: string) {
+  return apiFetch<{ success: boolean; shares: ShareLink[] }>(`/api/sites/${siteId}/shares`, token);
+}
+
+export async function createShare(token: string, siteId: string) {
+  return apiFetch<{ success: boolean; share: ShareLink }>(`/api/sites/${siteId}/shares`, token, { method: "POST" });
+}
+
+export async function deleteShare(token: string, siteId: string, shareToken: string) {
+  return apiFetch(`/api/sites/${siteId}/shares/${shareToken}`, token, { method: "DELETE" });
+}
+
+export async function resolveShare(shareToken: string) {
+  const res = await fetch(`${API_BASE}/api/share/${encodeURIComponent(shareToken)}`);
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error((body as { error?: string }).error || "Invalid share link");
+  return body as { success: boolean; site: { id: string; name: string; domain: string } };
+}
+
+export async function downloadExport(token: string, siteId: string, from: string, to: string) {
+  const res = await fetch(`${API_BASE}/api/dashboard/${siteId}/export?${rangeParams(from, to)}`, {
+    headers: { Authorization: authHeader(token) },
+  });
+  if (!res.ok) throw new Error("Export failed");
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `traco-${siteId}-${from}-to-${to}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
 }

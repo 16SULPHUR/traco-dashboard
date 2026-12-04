@@ -13,6 +13,7 @@ import {
   Check,
   ExternalLink,
   Key,
+  Settings2,
 } from "lucide-react";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "https://tracoapi.ankitpatil.tech";
@@ -82,7 +83,7 @@ export default function SitesPage() {
   }
 
   function getEmbedCode(siteId: string) {
-    return `<script defer src="${API_URL}/api/script/${siteId}"></script>`;
+    return `<script defer src="${API_URL}/js/v/${siteId}"></script>`;
   }
 
   if (loading) {
@@ -152,7 +153,15 @@ export default function SitesPage() {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 flex-shrink-0">
+                <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
+                  <Link
+                    href={`/dashboard/sites/${site.id}`}
+                    className="flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-semibold transition-all text-white hover:brightness-110"
+                    style={{ background: "var(--accent)" }}
+                  >
+                    <Settings2 className="w-3.5 h-3.5" />
+                    Reports, alerts &amp; goals
+                  </Link>
                   <button
                     onClick={() => copyToClipboard(getEmbedCode(site.id), site.id)}
                     className="flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-medium transition-all cursor-pointer"
