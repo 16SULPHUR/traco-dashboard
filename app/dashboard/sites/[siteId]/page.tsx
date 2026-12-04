@@ -518,7 +518,54 @@ function ShareTab({ siteId, token }: { siteId: string; token: () => Promise<stri
   );
 }
 
-function SetupTab({ siteId, domain }: { siteId: string; domain: string }) {
+function OwnVisitsCard({ siteId, domain, token }: { siteId: string; domain: string; token: () => Promise<string> }) {
+  const [on, setOn] = useState<boolean | null>(null);
+  const [msg, setMsg] = useState("");
+
+  useEffect(() => {
+    token()
+      .then((t) => api.getSiteSettings(t, siteId))
+      .then((r) => setOn(r.settings.excludeOwner !== false))
+      .catch(() => setMsg("Couldn't load this setting."));
+  }, [siteId, token]);
+
+  const toggle = async (v: boolean) => {
+    setOn(v);
+    setMsg("");
+    try {
+      const r = await api.updateSiteSettings(await token(), siteId, { excludeOwner: v });
+      setOn(r.settings.excludeOwner !== false);
+      setMsg("Saved");
+    } catch (e) {
+      setOn(!v);
+      setMsg(e instanceof Error ? e.message : "Save failed");
+    }
+  };
+
+  return (
+    <div className="card p-5">
+      <h3 className="text-sm font-semibold">Your own visits</h3>
+      {on !== null && (
+        <Toggle
+          checked={on}
+          onChange={toggle}
+          label="Don't count my own visits"
+          hint="Visits from any network you've opened this dashboard on in the last 7 days are skipped, and that browser stays skipped after your IP changes. Turn off to count everything again, including past visits we hid."
+        />
+      )}
+      <p className="text-sm mt-1" style={{ color: "var(--text-secondary)" }}>
+        On a phone or another browser you haven&apos;t used the dashboard on? Open{" "}
+        <a className="underline" style={{ color: "var(--accent)" }} href={`https://${domain}/?traco_ignore=1`} target="_blank" rel="noreferrer">
+          {domain}/?traco_ignore=1
+        </a>{" "}
+        once in it. Visit <code>?traco_ignore=0</code> to undo.
+      </p>
+      {msg && <p className="text-xs mt-2" style={{ color: "var(--text-muted)" }}>{msg}</p>}
+    </div>
+  );
+}
+
+function SetupTab({ siteId, domain, token }: { siteId: string; domain: string; token: () => Promise<string> }) {
   const { copied, copy } = useCopy();
   const snippets = [
     { id: "embed", title: "1. Add the script to every page's <head>", code: `<script defer src="${api.API_BASE}/js/v/${siteId}"></script>` },
@@ -555,16 +602,7 @@ function SetupTab({ siteId, domain }: { siteId: string; domain: string }) {
           <pre className="text-xs p-3 rounded-lg overflow-x-auto whitespace-pre-wrap break-all" style={{ background: "var(--bg-surface)", color: "var(--accent-hover)" }}>{s.code}</pre>
         </div>
       ))}
-      <div className="card p-5">
-        <h3 className="text-sm font-semibold">Exclude your own visits</h3>
-        <p className="text-sm mt-1" style={{ color: "var(--text-secondary)" }}>
-          Open{" "}
-          <a className="underline" style={{ color: "var(--accent)" }} href={`https://${domain}/?traco_ignore=1`} target="_blank" rel="noreferrer">
-            {domain}/?traco_ignore=1
-          </a>{" "}
-          once in each browser you use. Visit <code>?traco_ignore=0</code> to start counting again.
-        </p>
-      </div>
+      <OwnVisitsCard siteId={siteId} domain={domain} token={token} />
     </div>
   );
 }
@@ -620,7 +658,7 @@ function SiteSettingsInner() {
       {tab === "uptime" && <UptimeTab siteId={site.id} domain={site.domain} token={getToken} />}
       {tab === "goals" && <GoalsTab siteId={site.id} token={getToken} />}
       {tab === "share" && <ShareTab siteId={site.id} token={getToken} />}
-      {tab === "setup" && <SetupTab siteId={site.id} domain={site.domain} />}
+      {tab === "setup" && <SetupTab siteId={site.id} domain={site.domain} token={getToken} />}
     </div>
   );
 }
