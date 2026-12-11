@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState, useCallback, useMemo } from "react";
+import { useEffect, useState, useCallback, useMemo, useRef } from "react";
+import { readCache, writeCache } from "@/lib/cache";
 import { useAuth } from "@/lib/hooks/use-auth";
 import * as api from "@/lib/api";
 import Link from "next/link";
@@ -76,10 +77,39 @@ import {
   type Range,
 } from "@/components/dashboard-ui";
 
+type Snap = Partial<{
+  ov: api.OverviewData | null;
+  prev: api.OverviewData | null;
+  ts: api.TimeseriesPoint[];
+  pg: api.PageData[];
+  ref: api.ReferrerData[];
+  geo: { countries: api.CountryData[]; cities: api.CityData[] };
+  dev: { devices: api.DeviceEntry[]; browsers: api.DeviceEntry[]; operatingSystems: api.DeviceEntry[] };
+  lv: api.LiveData | null;
+  cmp: Awaited<ReturnType<typeof api.getCampaigns>> | null;
+  ev: api.EventEntry[];
+  eng: api.Engagement | null;
+  prevEng: api.Engagement | null;
+  gl: api.GoalStat[];
+  rt: api.Realtime | null;
+}>;
+
+const EMPTY_SNAP: Snap = {
+  ov: null, prev: null, ts: [], pg: [], ref: [], geo: undefined, dev: undefined,
+  lv: null, cmp: null, ev: [], eng: null, prevEng: null, gl: [], rt: null,
+};
+
+function initialSiteId() {
+  const sites = readCache<api.Site[]>("sites") ?? [];
+  const saved = readCache<string>("site");
+  return sites.some((s) => s.id === saved) ? saved! : sites[0]?.id ?? "";
+}
+
 export default function DashboardPage() {
   const { getToken } = useAuth();
-  const [sites, setSites] = useState<api.Site[]>([]);
-  const [activeSiteId, setActiveSiteId] = useState<string>("");
+  const [sites, setSites] = useState<api.Site[]>(() => readCache<api.Site[]>("sites") ?? []);
+  const [activeSiteId, setActiveSiteId] = useState<string>(initialSiteId);
+  const loadId = useRef(0);
   const [overview, setOverview] = useState<api.OverviewData | null>(null);
   const [timeseries, setTimeseries] = useState<api.TimeseriesPoint[]>([]);
   const [pages, setPages] = useState<api.PageData[]>([]);
@@ -133,81 +163,114 @@ export default function DashboardPage() {
   const [showRawJson, setShowRawJson] = useState(false);
 
   const loadSites = useCallback(async () => {
-    setError("");
     try {
       const token = await getToken();
       const { sites: s } = await api.listSites(token);
       setSites(s);
-      if (s.length > 0) {
-        if (!activeSiteId) {
-          setActiveSiteId(s[0]!.id);
-        }
-      } else {
-        setLoading(false);
-      }
+      writeCache("sites", s);
+      setActiveSiteId((cur) => (s.some((x) => x.id === cur) ? cur : s[0]?.id ?? ""));
+      if (s.length === 0) setLoading(false);
     } catch (e) {
       console.error("Failed to load sites:", e);
-      setError("Failed to load sites. Please ensure the backend server is running and reachable.");
-      setLoading(false);
+      if (!readCache("sites")) {
+        setError("Failed to load sites. Please ensure the backend server is running and reachable.");
+        setLoading(false);
+      }
     }
-  }, [getToken, activeSiteId]);
+  }, [getToken]);
+
+  const applySnap = useCallback((s: Snap) => {
+    if ("ov" in s) setOverview(s.ov ?? null);
+    if ("prev" in s) setPrevOverview(s.prev ?? null);
+    if ("ts" in s) setTimeseries(s.ts ?? []);
+    if ("pg" in s) setPages(s.pg ?? []);
+    if ("ref" in s) setReferrers(s.ref ?? []);
+    if ("geo" in s) {
+      setCountries(s.geo?.countries ?? []);
+      setCities(s.geo?.cities ?? []);
+    }
+    if ("dev" in s) {
+      setDevices(s.dev?.devices ?? []);
+      setBrowsers(s.dev?.browsers ?? []);
+      setOperatingSystems(s.dev?.operatingSystems ?? []);
+    }
+    if ("lv" in s) setLive(s.lv ?? null);
+    if ("cmp" in s) setCampaigns(s.cmp ?? null);
+    if ("ev" in s) setEvents(s.ev ?? []);
+    if ("eng" in s) setEngagement(s.eng ?? null);
+    if ("prevEng" in s) setPrevEngagement(s.prevEng ?? null);
+    if ("gl" in s) setGoals(s.gl ?? []);
+    if ("rt" in s) setRealtime(s.rt ?? null);
+  }, []);
 
   const loadDashboard = useCallback(async (silent = false) => {
     if (!activeSiteId) return;
-    if (silent) setRefreshing(true);
-    else setLoading(true);
+    const id = ++loadId.current;
+    const key = `dash:${activeSiteId}:${range}`;
+    if (!silent) {
+      const cached = readCache<{ at: number; snap: Snap }>(key);
+      if (cached) {
+        applySnap({ ...EMPTY_SNAP, ...cached.snap });
+        setLastUpdated(new Date(cached.at));
+        silent = true;
+      } else {
+        applySnap(EMPTY_SNAP);
+      }
+    }
+    if (silent) {
+      setLoading(false);
+      setRefreshing(true);
+    } else setLoading(true);
     setError("");
+    setEventName("");
+    setEventProps([]);
+
+    const snap: Snap = {};
+    const put = <K extends keyof Snap>(k: K) => (v: Snap[K]) => {
+      if (loadId.current !== id) return;
+      snap[k] = v;
+      applySnap({ [k]: v } as Snap);
+    };
+    const optional = <T,>(p: Promise<T>) => p.catch(() => null);
     try {
       const token = await getToken();
       const { from, to, prevFrom, prevTo } = dates;
-      const optional = <T,>(p: Promise<T>) => p.catch(() => null);
       const extras = Promise.all([
-        optional(api.getCampaigns(token, activeSiteId, from, to)),
-        optional(api.getEvents(token, activeSiteId, from, to)),
-        optional(api.getEngagement(token, activeSiteId, from, to)),
-        optional(api.getEngagement(token, activeSiteId, prevFrom, prevTo)),
-        optional(api.getGoals(token, activeSiteId, from, to)),
-        optional(api.getRealtime(token, activeSiteId)),
+        optional(api.getCampaigns(token, activeSiteId, from, to)).then(put("cmp")),
+        optional(api.getEvents(token, activeSiteId, from, to)).then((r) => put("ev")(r?.events ?? [])),
+        optional(api.getEngagement(token, activeSiteId, from, to)).then((r) => put("eng")(r?.engagement ?? null)),
+        optional(api.getEngagement(token, activeSiteId, prevFrom, prevTo)).then((r) => put("prevEng")(r?.engagement ?? null)),
+        optional(api.getGoals(token, activeSiteId, from, to)).then((r) => put("gl")(r?.goals ?? [])),
+        optional(api.getRealtime(token, activeSiteId)).then(put("rt")),
       ]);
-      const [ov, prev, ts, pg, ref, geo, dev, lv] = await Promise.all([
-        api.getOverview(token, activeSiteId, from, to),
-        api.getOverview(token, activeSiteId, prevFrom, prevTo).catch(() => null),
-        api.getTimeseries(token, activeSiteId, from, to),
-        api.getTopPages(token, activeSiteId, from, to),
-        api.getTopReferrers(token, activeSiteId, from, to),
-        api.getGeo(token, activeSiteId, from, to),
-        api.getDevices(token, activeSiteId, from, to),
-        api.getLive(token, activeSiteId),
+      const core = Promise.all([
+        api.getOverview(token, activeSiteId, from, to).then((r) => {
+          put("ov")(r.overview);
+          if (loadId.current === id) setLoading(false);
+        }),
+        optional(api.getOverview(token, activeSiteId, prevFrom, prevTo)).then((r) => put("prev")(r?.overview ?? null)),
+        api.getTimeseries(token, activeSiteId, from, to).then((r) => put("ts")(r.timeseries)),
+        api.getTopPages(token, activeSiteId, from, to).then((r) => put("pg")(r.pages)),
+        api.getTopReferrers(token, activeSiteId, from, to).then((r) => put("ref")(r.referrers)),
+        api.getGeo(token, activeSiteId, from, to).then((r) => put("geo")({ countries: r.countries, cities: r.cities })),
+        api.getDevices(token, activeSiteId, from, to).then((r) => put("dev")({ devices: r.devices, browsers: r.browsers, operatingSystems: r.operatingSystems })),
+        api.getLive(token, activeSiteId).then((r) => put("lv")(r.live)),
       ]);
-      setOverview(ov.overview);
-      setPrevOverview(prev?.overview ?? null);
-      setTimeseries(ts.timeseries);
-      setPages(pg.pages);
-      setReferrers(ref.referrers);
-      setCountries(geo.countries);
-      setCities(geo.cities);
-      setDevices(dev.devices);
-      setBrowsers(dev.browsers);
-      setOperatingSystems(dev.operatingSystems);
-      setLive(lv.live);
-      const [cmp, ev, eng, prevEng, gl, rt] = await extras;
-      setCampaigns(cmp);
-      setEvents(ev?.events ?? []);
-      setEngagement(eng?.engagement ?? null);
-      setPrevEngagement(prevEng?.engagement ?? null);
-      setGoals(gl?.goals ?? []);
-      setRealtime(rt);
-      setEventName("");
-      setEventProps([]);
+      await core;
+      await extras;
+      if (loadId.current !== id) return;
+      writeCache(key, { at: Date.now(), snap });
       setLastUpdated(new Date());
     } catch (e) {
       console.error("Dashboard load failed:", e);
-      setError("Failed to load dashboard data. Please try again later.");
+      if (loadId.current === id) setError("Failed to load dashboard data. Please try again later.");
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (loadId.current === id) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
-  }, [activeSiteId, getToken, dates]);
+  }, [activeSiteId, getToken, dates, range, applySnap]);
 
   const loadInsight = useCallback(async () => {
     if (!activeSiteId) return;
@@ -298,6 +361,7 @@ export default function DashboardPage() {
   };
 
   useEffect(() => { loadSites(); }, [loadSites]);
+  useEffect(() => { if (activeSiteId) writeCache("site", activeSiteId); }, [activeSiteId]);
   useEffect(() => { loadDashboard(); }, [loadDashboard]);
 
   useEffect(() => {

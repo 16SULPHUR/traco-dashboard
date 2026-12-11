@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
+import { clearCache } from "@/lib/cache";
 
 export interface User {
   id: string;
@@ -55,6 +56,7 @@ export function useAuth() {
   }, []);
 
   const login = useCallback((token: string, userData: { id: string; email: string; displayName?: string; createdAt?: string }) => {
+    clearCache();
     localStorage.setItem("traco_token", token);
     if (userData.displayName) {
       localStorage.setItem("traco_display_name", userData.displayName);
@@ -75,6 +77,7 @@ export function useAuth() {
   }, []);
 
   const signOut = useCallback(async () => {
+    clearCache();
     localStorage.removeItem("traco_token");
     localStorage.removeItem("traco_display_name");
     localStorage.removeItem("traco_created_at");
